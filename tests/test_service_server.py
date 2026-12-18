@@ -12,10 +12,18 @@ def _get(base_url, path):
         return resp.status, json.loads(resp.read())
 
 
-def _put(base_url, path, payload, method="PUT"):
+def _put(base_url, path, payload, method="PUT", headers=None):
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(f"{base_url}{path}", data=body, method=method)
+    all_headers = {"Content-Type": "application/json"}
+    all_headers.update(headers or {})
+    req = urllib.request.Request(
+        f"{base_url}{path}", data=body, method=method, headers=all_headers
+    )
     return urllib.request.urlopen(req)
+
+
+def _port(base_url):
+    return int(base_url.rsplit(":", 1)[1])
 
 
 class TestApiInventory:
@@ -46,6 +54,7 @@ class TestApiInventory:
             f"{live_server}/api/inventory",
             data=b"not valid json",
             method="PUT",
+            headers={"Content-Type": "application/json"},
         )
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             urllib.request.urlopen(req)
@@ -81,3 +90,90 @@ class TestStaticFileFallback:
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             urllib.request.urlopen(f"{live_server}/does-not-exist.html")
         assert exc_info.value.code == 404
+
+
+class TestBindAddress:
+    def test_defaults_to_localhost(self, service_module, monkeypatch):
+        monkeypatch.delenv("BAGOFHOLDING_HOST", raising=False)
+        assert service_module.get_bind_address() == ("127.0.0.1", 8000)
+
+    def test_blank_override_falls_back_to_localhost(self, service_module, monkeypatch):
+        monkeypatch.setenv("BAGOFHOLDING_HOST", "  ")
+        assert service_module.get_bind_address(8123) == ("127.0.0.1", 8123)
+
+    def test_env_var_overrides_host(self, service_module, monkeypatch):
+        monkeypatch.setenv("BAGOFHOLDING_HOST", "0.0.0.0")
+        assert service_module.get_bind_address(8000) == ("0.0.0.0", 8000)
+
+
+class TestWriteProtection:
+    @pytest.mark.parametrize("method", ["PUT", "POST"])
+    def test_foreign_origin_is_rejected(
+        self, live_server, service_module, sample_inventory, method
+    ):
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            _put(
+                live_server,
+                "/api/inventory",
+                sample_inventory,
+                method=method,
+                headers={"Origin": "http://example.com"},
+            )
+        assert exc_info.value.code == 403
+        status, data = _get(live_server, "/api/inventory")
+        assert data == {}
+
+    def test_localhost_on_other_port_is_rejected(self, live_server, sample_inventory):
+        other = _port(live_server) + 1
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            _put(
+                live_server,
+                "/api/inventory",
+                sample_inventory,
+                headers={"Origin": f"http://localhost:{other}"},
+            )
+        assert exc_info.value.code == 403
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+    def test_own_origin_is_accepted(self, live_server, sample_inventory, host):
+        origin = f"http://{host}:{_port(live_server)}"
+        resp = _put(
+            live_server, "/api/inventory", sample_inventory, headers={"Origin": origin}
+        )
+        assert resp.status == 204
+        status, data = _get(live_server, "/api/inventory")
+        assert data == sample_inventory
+
+    def test_json_content_type_with_charset_is_accepted(
+        self, live_server, sample_inventory
+    ):
+        resp = _put(
+            live_server,
+            "/api/inventory",
+            sample_inventory,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+        )
+        assert resp.status == 204
+
+    @pytest.mark.parametrize(
+        "content_type", [None, "text/plain", "application/x-www-form-urlencoded"]
+    )
+    @pytest.mark.parametrize("method", ["PUT", "POST"])
+    def test_non_json_content_type_is_rejected(
+        self, live_server, sample_inventory, content_type, method
+    ):
+        req = urllib.request.Request(
+            f"{live_server}/api/inventory",
+            data=json.dumps(sample_inventory).encode("utf-8"),
+            method=method,
+        )
+        if content_type is not None:
+            req.add_header("Content-Type", content_type)
+        else:
+            # urllib adds a form Content-Type by default; strip it entirely.
+            req.unredirected_hdrs["Content-type"] = ""
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req)
+        assert exc_info.value.code == 415
+        status, data = _get(live_server, "/api/inventory")
+        assert data == {}
