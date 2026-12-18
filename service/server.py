@@ -5,6 +5,14 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(BASE_DIR, "inventory_data.json")
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
+
+
+def get_bind_address(port=DEFAULT_PORT):
+    """Address to listen on. Localhost only unless BAGOFHOLDING_HOST overrides."""
+    host = os.environ.get("BAGOFHOLDING_HOST", "").strip() or DEFAULT_HOST
+    return (host, port)
 
 
 class InventoryHTTPRequestHandler(SimpleHTTPRequestHandler):
@@ -36,8 +44,26 @@ class InventoryHTTPRequestHandler(SimpleHTTPRequestHandler):
             return
         return super().do_GET()
 
+    def _allowed_origins(self):
+        port = self.server.server_address[1]
+        return {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+
+    def _check_write_allowed(self):
+        """Reject cross-origin and non-JSON writes. Returns True if allowed."""
+        origin = self.headers.get("Origin")
+        if origin is not None and origin not in self._allowed_origins():
+            self.send_error(403, "Cross-origin writes are not allowed")
+            return False
+        content_type = self.headers.get("Content-Type", "")
+        if content_type.split(";", 1)[0].strip().lower() != "application/json":
+            self.send_error(415, "Content-Type must be application/json")
+            return False
+        return True
+
     def do_PUT(self):
         if self.path.rstrip("/") == "/api/inventory":
+            if not self._check_write_allowed():
+                return
             content_length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(content_length)
             try:
@@ -60,9 +86,9 @@ class InventoryHTTPRequestHandler(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    port = 8000
-    server_address = ("", port)
+    server_address = get_bind_address(DEFAULT_PORT)
     httpd = HTTPServer(server_address, InventoryHTTPRequestHandler)
-    print(f"Serving GreatLakesAlarm on http://127.0.0.1:{port}/")
+    host, port = server_address
+    print(f"Serving GreatLakesAlarm on http://{host}:{port}/")
     print("Use CTRL+C to stop the server.")
     httpd.serve_forever()
