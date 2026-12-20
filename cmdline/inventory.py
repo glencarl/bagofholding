@@ -34,6 +34,36 @@ ITEM_DEFAULTS = {
     "last_updated": "",
 }
 
+# Older names for the same fields, as written by earlier versions of the web
+# page (service/inventory.html). They are accepted when loading and renamed
+# to the standard names above; the standard names win if both are present.
+FIELD_ALIASES = {
+    "threshold": "low_stock_threshold",
+    "lastUpdated": "last_updated",
+}
+
+
+def normalize_item(item):
+    """Return a copy of one item using the standard field names.
+
+    Old field names are renamed, missing fields get their defaults, and any
+    other fields are kept unchanged so nothing in the file is lost.
+    """
+    result = {}
+    for field, value in item.items():
+        standard = FIELD_ALIASES.get(field, field)
+        if standard != field and standard in item:
+            continue  # the standard name is also present and takes priority
+        result[standard] = value
+    for field, default in ITEM_DEFAULTS.items():
+        result.setdefault(field, default)
+    return result
+
+
+def normalize_inventory(raw):
+    """Return a copy of a whole inventory dict using the standard field names."""
+    return {key: normalize_item(item) for key, item in raw.items() if isinstance(item, dict)}
+
 
 # ---------------------------------------------------------------------------
 # Data handling
@@ -54,13 +84,11 @@ def load_inventory():
         print(f"Warning: {DATA_FILE} did not contain the expected data; starting with an empty inventory.")
         return {}
 
-    # Backfill any missing fields so older/hand-edited records can't crash
-    # later lookups (this is what caused the low-stock alerts to silently
-    # break for items missing "low_stock_threshold").
-    for item in raw.values():
-        for field, default in ITEM_DEFAULTS.items():
-            item.setdefault(field, default)
-    return raw
+    # Rename old field names and backfill any missing fields so older or
+    # hand-edited records can't crash later lookups (this is what caused the
+    # low-stock alerts to silently break for items missing
+    # "low_stock_threshold").
+    return normalize_inventory(raw)
 
 
 def save_inventory(inventory):

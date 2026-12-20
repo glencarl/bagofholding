@@ -427,26 +427,56 @@ function setLedgerDate(){
     'Ledger opened ' + now.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});
 }
 
+// BEGIN data-format (shared JSON field names; see README "JSON DATA FILE")
+// Files and browser storage use the command-line field names
+// (low_stock_threshold, last_updated). Older files saved by this page used
+// threshold / lastUpdated, so both are accepted when loading.
+function pickNumber(...values){
+  for(const v of values){
+    if(Number.isFinite(v)) return v;
+    if(typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+  }
+  return 0;
+}
+
 function normalizeInventoryData(raw){
+  if(!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   return Object.entries(raw).reduce((acc,[key,item]) => {
+    if(!item || typeof item !== 'object') return acc;
     acc[key] = {
       name: item.name || key,
-      quantity: Number.isFinite(item.quantity) ? item.quantity : 0,
+      quantity: pickNumber(item.quantity),
       unit: item.unit || '',
       category: item.category || 'general',
       location: item.location || '',
-      threshold: Number.isFinite(item.low_stock_threshold) ? item.low_stock_threshold : 0,
-      lastUpdated: item.last_updated || new Date().toISOString()
+      threshold: pickNumber(item.low_stock_threshold, item.threshold),
+      lastUpdated: item.last_updated || item.lastUpdated || new Date().toISOString()
     };
     return acc;
   }, {});
 }
 
+function toFileFormat(inv){
+  return Object.entries(inv).reduce((acc,[key,item]) => {
+    acc[key] = {
+      name: item.name,
+      quantity: item.quantity,
+      unit: item.unit,
+      category: item.category,
+      location: item.location,
+      low_stock_threshold: item.threshold || 0,
+      last_updated: item.lastUpdated
+    };
+    return acc;
+  }, {});
+}
+// END data-format
+
 async function loadInventory(){
   let loadedFrom = 'browser storage';
   try{
     const result = await readStorage();
-    inventory = result && result.value ? JSON.parse(result.value) : {};
+    inventory = normalizeInventoryData(result && result.value ? JSON.parse(result.value) : {});
   }catch(e){
     inventory = {};
   }
@@ -473,12 +503,14 @@ async function loadInventory(){
 
 async function persist(){
   try{
-    await writeStorage(JSON.stringify(inventory));
-    await fetch('/api/inventory', {
+    const body = JSON.stringify(toFileFormat(inventory));
+    await writeStorage(body);
+    const response = await fetch('/api/inventory', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(inventory)
+      body
     });
+    if(!response.ok) throw new Error('Save failed: ' + response.status);
     document.getElementById('storageNote').textContent =
       'Saved automatically to inventory_data.json and browser storage.';
   }catch(e){
